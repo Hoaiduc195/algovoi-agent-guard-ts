@@ -12,6 +12,7 @@
  */
 import * as intentMod from "./intent.js";
 import * as mandate from "./mandate.js";
+import { authorityRef } from "./mandate.js";
 import { JcsError, canonicalise, ref } from "./jcs.js";
 import { REF_RE, guardrailRef } from "./l1.js";
 import { Ledger, LedgerError, periodKey, type Entry } from "./ledger.js";
@@ -145,7 +146,8 @@ export function evaluate(
     const amount = BigInt(intent.amount);
     if (envelope.max_per_charge !== null && amount > BigInt(envelope.max_per_charge as string))
       reasons.push("policy: per_charge_cap");
-    const pk = periodKey(envelope.period as string, intent.at);
+    // Budget bucket from the guard clock; caller-supplied intent.at cannot move it.
+    const pk = periodKey(envelope.period as string, iso(now));
     let total = 0n;
     for (const e of entries) {
       if (e.period_key === pk && !(committed && e.charge_id === intent.charge_id))
@@ -183,12 +185,14 @@ export class Guard {
   readonly humanPub: string;
   mandateRef_: string;
   policyRef: string;
+  authorityRef_: string | null;
   readonly agentRef: string;
   readonly ledger: Ledger;
   private _now: () => Date;
 
   constructor(envelope: Envelope, ledger: Ledger, agentRef: string, nowFn?: () => Date) {
-    const [ok, reasons] = mandate.verifyMandate(envelope);
+    this._now = nowFn ?? (() => new Date());
+    const [ok, reasons] = mandate.verifyMandate(envelope, this._now());
     if (!ok) throw new GuardError(`mandate invalid at construction: ${JSON.stringify(reasons)}`);
     if (typeof agentRef !== "string" || !REF_RE.test(agentRef))
       throw new GuardError("agent_ref must be a sha256: 64-hex reference");
@@ -196,9 +200,9 @@ export class Guard {
     this.humanPub = envelope.human_pub as string; // PINNED: never read from input
     this.mandateRef_ = envelope.mandate_ref as string;
     this.policyRef = policyBoundRef(envelope);
+    this.authorityRef_ = "issuer" in envelope ? authorityRef(envelope.issuer, envelope.delegatee) : null;
     this.agentRef = agentRef;
     this.ledger = ledger;
-    this._now = nowFn ?? (() => new Date());
   }
 
   setEnvelope(envelope: Envelope): void {
@@ -208,12 +212,20 @@ export class Guard {
       envelope.payer !== this.envelope.payer
     )
       throw new GuardError("envelope swap refused: different human key or payer");
-    const [ok, reasons] = mandate.verifyMandate(envelope);
-    if (!ok && !reasons.some((r) => r.includes("revoked")))
+    const [ok, reasons] = mandate.verifyMandate(envelope, this._now());
+    if (
+      !ok &&
+      !(
+        reasons.length > 0 &&
+        reasons.some((r) => r.startsWith("revoked:")) &&
+        reasons.every((r) => r.startsWith("revoked:") || r.startsWith("expired:"))
+      )
+    )
       throw new GuardError(`envelope invalid: ${JSON.stringify(reasons)}`);
     this.envelope = envelope;
     this.mandateRef_ = envelope.mandate_ref as string;
     this.policyRef = policyBoundRef(envelope);
+    this.authorityRef_ = "issuer" in envelope ? authorityRef(envelope.issuer, envelope.delegatee) : null;
   }
 
   /** Return a decision receipt. Never raises; hostile input -> DENY. */
@@ -233,7 +245,7 @@ export class Guard {
           payee: intent.payee,
           period: this.envelope.period as string,
           guardrailRef: ev.allow_ref,
-          ts: intent.at,
+          ts: iso(now),
         });
       } catch (exc) {
         // Fail-closed: ANY commit fault (LedgerError or unexpected) is a final
@@ -299,6 +311,7 @@ export class Guard {
       ledger_head: this.ledger.head(),
       issued_at: iso(now),
     };
+    if (this.authorityRef_ !== null) r.authority_ref = this.authorityRef_;
     r.receipt_ref = ref(r);
     return r;
   }

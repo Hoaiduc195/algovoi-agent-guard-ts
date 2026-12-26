@@ -1,6 +1,6 @@
 {
   "name": "algovoi-agent-guard",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "The budget your agent can't raise: human-signed spend mandates with offline-verifiable receipts (TypeScript port, byte-conformant with the frozen L1 vectors)",
   "type": "module",
   "license": "Apache-2.0",
@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepare": "npm run build",
-    "test": "npm run build && node --test test/conformance.test.mjs test/interop.test.mjs test/guard.test.mjs",
+    "test": "npm run build && node --test test/conformance.test.mjs test/interop.test.mjs test/guard.test.mjs test/authority_identity.test.mjs test/t6_t7_semantics.test.mjs test/intent_display.test.mjs",
     "conformance": "npm run build && node --test test/conformance.test.mjs",
     "interop": "npm run build && node --test test/interop.test.mjs",
     "bench": "npm run build && node tools/bench.mjs"

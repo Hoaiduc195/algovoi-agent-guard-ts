@@ -9,6 +9,7 @@
  * exactly the decision it claims.
  */
 import { evaluate, policyBoundRef, type Envelope } from "./guard.js";
+import { authorityRef, MandateError } from "./mandate.js";
 import { JcsError, ref } from "./jcs.js";
 import { L1Error, VERDICTS, guardrailRef } from "./l1.js";
 import { verifyChain, type Entry } from "./ledger.js";
@@ -56,6 +57,24 @@ export function verifyDecision(
       reasons.push(`ref: cannot recompute decision refs: ${exc.message}`);
     else throw exc;
   }
+  const hasIssuer = "issuer" in envelope;
+  const hasDelegatee = "delegatee" in envelope;
+  const hasIdentity = hasIssuer || hasDelegatee;
+  if (hasIssuer !== hasDelegatee) {
+    reasons.push("ref: issuer and delegatee must be supplied together or not at all");
+  } else if (hasIdentity) {
+    try {
+      const expectedAuth = authorityRef(envelope.issuer, envelope.delegatee);
+      if (r.authority_ref !== expectedAuth)
+        reasons.push("ref: authority_ref does not recompute from the envelope");
+    } catch (exc) {
+      if (exc instanceof MandateError || exc instanceof JcsError)
+        reasons.push(`ref: cannot recompute authority_ref: ${exc.message}`);
+      else throw exc;
+    }
+  } else if ("authority_ref" in r) {
+    reasons.push("ref: authority_ref does not recompute from the envelope");
+  }
   let entries: Entry[] = [];
   if (ledgerSnapshot !== null && ledgerSnapshot !== undefined) {
     entries = (ledgerSnapshot.entries as Entry[]) ?? [];
@@ -75,7 +94,8 @@ export function verifyDecision(
       r.verdict === "ALLOW" && ledgerSnapshot !== null && ledgerSnapshot !== undefined,
     );
   } catch (exc) {
-    return [false, [`recompute: hostile receipt material: ${(exc as Error).message}`]];
+    reasons.push(`recompute: hostile receipt material: ${(exc as Error).message}`);
+    return [false, reasons];
   }
   if (ev.verdict !== r.verdict)
     reasons.push(`verdict: recomputes as ${ev.verdict}, receipt claims ${r.verdict}`);
@@ -104,7 +124,7 @@ export function verifySettlement(
   }
   if (s.decision_receipt_ref !== decisionReceipt.receipt_ref)
     reasons.push("ref: settlement bound to a different decision");
-  for (const f of ["mandate_ref", "guardrail_ref"]) {
+  for (const f of ["mandate_ref", "guardrail_ref", "authority_ref"]) {
     if (s[f] !== decisionReceipt[f]) reasons.push(`ref: settlement ${f} mismatch`);
   }
   const i = (decisionReceipt.intent as Record<string, unknown>) ?? {};
